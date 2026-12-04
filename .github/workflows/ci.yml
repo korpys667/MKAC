@@ -100,49 +100,35 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
 
-      - name: Resolve candidate version
-        id: version
-        run: |
-          base=$(./gradlew properties -q | sed -n 's/^version: //p')
-          last=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-          if [ -z "$last" ]; then
-            last=$(git describe --tags --abbrev=0 2>/dev/null || true)
-          fi
-          if [ -n "$last" ]; then
-            count=$(git rev-list "$last"..HEAD --count)
-          else
-            count=$(git rev-list HEAD --count)
-          fi
-          echo "number=$base-rc$count" >> "$GITHUB_OUTPUT"
-
       - name: Build shadow JAR
-        run: ./gradlew shadowJar -PmkacVersion=${{ steps.version.outputs.number }}
+        run: ./gradlew shadowJar -PmkacVersion=2.0
 
       - name: Resolve shadow JAR path
         id: shadow-jar
-        run: |
-          path=$(./gradlew -q printShadowJarPath \
-            -PmkacVersion=${{ steps.version.outputs.number }})
-          echo "path=$path" >> "$GITHUB_OUTPUT"
+        run: echo "path=$(./gradlew -q printShadowJarPath -PmkacVersion=2.0)" >> "$GITHUB_OUTPUT"
 
       - name: Publish release candidate
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: rc-2.0
-          name: ${{ steps.version.outputs.number }}
+          name: MKAC 2.0
           prerelease: true
           make_latest: false
+          overwrite_files: true
           body: |
             Release candidate built from `${{ github.sha }}` on `${{ github.ref_name }}`.
             Replaced by the next push to `${{ github.ref_name }}`.
           files: ${{ steps.shadow-jar.outputs.path }}
 
   snapshot-release:
-    name: Publish snapshot release
+    name: Publish release
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: mkac-release
+      cancel-in-progress: false
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -163,18 +149,23 @@ jobs:
         id: shadow-jar
         run: echo "path=$(./gradlew -q printShadowJarPath -PmkacVersion=2.0)" >> "$GITHUB_OUTPUT"
 
-      - name: Move rolling snapshot tag to this commit
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git tag --force 2.0-snapshot "$GITHUB_SHA"
-          git push origin refs/tags/2.0-snapshot --force
+          set -euo pipefail
 
-      - name: Publish snapshot release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
-        with:
-          tag_name: 2.0-snapshot
-          name: MKAC 2.0
-          prerelease: true
-          make_latest: false
-          body: |
-            Auto-Built from `${{ github.sha }}` on `master`.
-          files: ${{ steps.shadow-jar.outputs.path }}
+          TAG="v2.0"
+          JAR="${{ steps.shadow-jar.outputs.path }}"
+
+          # Recreate the rolling release from scratch so it always contains exactly one asset.
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release delete "2.0-snapshot" --yes --cleanup-tag || true
+
+          git tag --force "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG" --force
+
+          gh release create "$TAG" "$JAR" \
+            --title "MKAC 2.0" \
+            --notes "Auto-Built from \`$GITHUB_SHA\` on \`master\`. This release is replaced on every push to \`master\`." \
+            --latest
