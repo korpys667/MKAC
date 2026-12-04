@@ -160,7 +160,12 @@ jobs:
 
           # Recreate the rolling release from scratch so it always contains exactly one asset.
           gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release delete "2.0-snapshot" --yes --cleanup-tag || true
+
+          # Remove legacy releases/tags so v2.0 is the only published version.
+          for old in "v2.0.1" "2.0-snapshot" "rc-2.0"; do
+            gh release delete "$old" --yes --cleanup-tag || true
+            git push origin "refs/tags/$old" --delete || true
+          done
 
           git tag --force "$TAG" "$GITHUB_SHA"
           git push origin "refs/tags/$TAG" --force
